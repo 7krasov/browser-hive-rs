@@ -4,7 +4,7 @@ use crate::diagnostics::DiagnosticsLimiter;
 use crate::metrics::Metrics;
 use anyhow::Result;
 use browser_hive_common::{
-    effective_timeout, utils, validate_timeout, ChallengeOutcome, DocumentSnapshot, MainDocument,
+    effective_timeout, utils, validate_timeout, ChallengeVerdict, DocumentSnapshot, MainDocument,
     MainDocumentProbe, ProxyParams, SessionMode, WaitResult, WaitStrategyRegistry, WorkerConfig,
     MAX_WAIT_TIMEOUT_MS,
 };
@@ -74,6 +74,9 @@ struct ObservedDocuments {
     request_id: String,
     seq: u64,
     loaded: bool,
+    /// Name of the detector that flagged the first challenge among the request's documents, so a
+    /// challenge that passed while nobody waited on it (`passed_unwaited`) is still seen.
+    flagged_by: Option<String>,
 }
 
 /// The challenge wait's read-only view of [`ObservedDocuments`].
@@ -820,36 +823,40 @@ impl WorkerService {
     /// deciding it is usually shared across both. The same unit the off-domain redirect check
     /// uses, for the same reason.
     ///
-    /// The request's challenge outcome, on the span (`challenge`, and `challenge_ms` when one was
-    /// waited on) and in `page_requests_total` — only in scopes that recognise challenges, and
-    /// only for requests whose navigation got a page. `waited` is the challenge phase's result;
-    /// without one (the request asked for no window) the final document is classified as it
-    /// stands, and a challenge nobody waited on is `skipped`.
+    /// The request's challenge outcome, on the span (`challenge`, `challenge_detector`, and
+    /// `challenge_ms` when the phase dealt with it) and in `page_requests_total` — only in scopes
+    /// that recognise challenges, and only for requests whose navigation got a page. `waited` is
+    /// the challenge phase's verdict, judged together with the final document and `flagged_by`
+    /// (from the response observer) by `classify_challenge`: a `failed` window followed by a page
+    /// that is no challenge is `passed_late`; without a verdict, a challenge nobody waited on is
+    /// `skipped`, and a page that replaced a challenge seen earlier is `passed_unwaited`.
     fn record_challenge(
         &self,
         url: &str,
         final_document: &MainDocument,
+        flagged_by: Option<String>,
         navigated: bool,
-        waited: Option<(ChallengeOutcome, Duration)>,
+        waited: Option<(ChallengeVerdict, Duration)>,
     ) {
         let detectors = &self.config.scope.challenge_detectors;
         if detectors.is_empty() || !navigated {
             return;
         }
         let span = tracing::Span::current();
-        let outcome = match waited {
-            Some((outcome, spent)) => {
-                if outcome != ChallengeOutcome::None {
-                    span.record("challenge_ms", spent.as_millis() as u64);
-                }
-                outcome
-            }
-            None if browser_hive_common::challenge::is_challenge(detectors, final_document) => {
-                ChallengeOutcome::Skipped
-            }
-            None => ChallengeOutcome::None,
-        };
+        let verdict = waited.map(|(verdict, spent)| {
+            span.record("challenge_ms", spent.as_millis() as u64);
+            verdict
+        });
+        let (outcome, detector) = browser_hive_common::challenge::classify_challenge(
+            detectors,
+            verdict,
+            final_document,
+            flagged_by,
+        );
         span.record("challenge", outcome.as_str());
+        if let Some(detector) = detector {
+            span.record("challenge_detector", detector.as_str());
+        }
         let site = crate::third_party::host_of(url)
             .unwrap_or_else(|| crate::third_party::UNKNOWN_SITE.to_string());
         self.metrics
@@ -1586,7 +1593,7 @@ impl WorkerService {
         let page_load = Arc::new(std::sync::Mutex::new(
             crate::page_load::PageLoadTracker::new(&req.url),
         ));
-        let _header_capture_guard: Option<EventListenerGuard> = {
+        let header_capture_guard: Option<EventListenerGuard> = {
             use headless_chrome::protocol::cdp::types::Event;
             use headless_chrome::protocol::cdp::Network;
 
@@ -1625,6 +1632,7 @@ impl WorkerService {
                     let loads = third_party_loads.clone();
                     let blocked_types = self.blocked_resource_types.clone();
                     let page_load = page_load.clone();
+                    let detectors = self.config.scope.challenge_detectors.clone();
                     let listener: Arc<
                         dyn headless_chrome::browser::tab::EventListener<Event> + Send + Sync,
                     > = Arc::new(move |event: &Event| {
@@ -1730,12 +1738,20 @@ impl WorkerService {
                                     _ => std::collections::HashMap::new(),
                                 };
                                 // Last matching response wins (final URL after redirects).
-                                let mut docs = holder.lock().unwrap();
-                                docs.latest = Some(MainDocument::new(
+                                let document = MainDocument::new(
                                     ev.params.response.status,
                                     headers,
                                     ev.params.response.url.clone(),
-                                ));
+                                );
+                                let mut docs = holder.lock().unwrap();
+                                if docs.flagged_by.is_none() {
+                                    docs.flagged_by =
+                                        browser_hive_common::challenge::matching_detector(
+                                            &detectors, &document,
+                                        )
+                                        .map(|d| d.name().to_string());
+                                }
+                                docs.latest = Some(document);
                                 docs.request_id = ev.params.request_id.clone();
                                 docs.seq += 1;
                                 docs.loaded = false;
@@ -1909,16 +1925,23 @@ impl WorkerService {
         let skip_selector = skip_selector_owned.as_deref();
 
         // Challenge window: only in a scope that recognises challenges, only when the request
-        // asks for one, and never past the wait budget it is spent from. Zero = the challenge
-        // phase does not run and the strategy starts exactly as it always did.
+        // asks for one, and never past the wait budget it is spent from. The phase runs when
+        // there is a window or a detector that exits on an unresolved challenge, and only with
+        // the response observer in place (without it no document is ever seen). Otherwise the
+        // strategy starts exactly as it always did.
         let challenge_detectors = self.config.scope.challenge_detectors.clone();
         let challenge_window = if challenge_detectors.is_empty() {
             Duration::ZERO
         } else {
             Duration::from_millis(wait.challenge_timeout_ms.min(wait_timeout) as u64)
         };
-        // The outcome of the challenge phase and the time it took, set by the blocking task.
-        let challenge_waited: Arc<std::sync::Mutex<Option<(ChallengeOutcome, Duration)>>> =
+        let challenge_phase = header_capture_guard.is_some()
+            && browser_hive_common::challenge::challenge_phase_needed(
+                &challenge_detectors,
+                challenge_window,
+            );
+        // The challenge phase's verdict and the time the phase took, set by the blocking task.
+        let challenge_waited: Arc<std::sync::Mutex<Option<(ChallengeVerdict, Duration)>>> =
             Arc::new(std::sync::Mutex::new(None));
 
         // Save strategy name before moving strategy into closure
@@ -1964,27 +1987,36 @@ impl WorkerService {
                 let _span_guard = wait_span.enter();
                 let wait_sel_ref = wait_selector_for_closure.as_deref();
                 let skip_sel_ref = skip_selector_for_closure.as_deref();
-                // A challenge is waited out before the strategy runs, so the strategy — selectors
+                // A challenge is dealt with before the strategy runs, so the strategy — selectors
                 // included — sees the page that replaced it; the time is taken from its budget.
-                let spent = if challenge_window.is_zero() {
-                    Duration::ZERO
-                } else {
+                let budget = Duration::from_millis(wait_timeout as u64);
+                let spent = if challenge_phase {
                     let started = std::time::Instant::now();
-                    let outcome = browser_hive_common::challenge::wait_out_challenge(
+                    let verdict = browser_hive_common::challenge::run_challenge_phase(
                         &probe,
+                        Some(&tab_clone),
                         &challenge_detectors,
                         challenge_window,
+                        budget,
                         &cancellation_token,
                     )?;
                     let spent = started.elapsed();
-                    if let Ok(mut cell) = challenge_cell.lock() {
-                        *cell = Some((outcome, spent));
+                    let exit = verdict.as_ref().is_some_and(|v| v.exit);
+                    if let (Some(verdict), Ok(mut cell)) = (verdict, challenge_cell.lock()) {
+                        *cell = Some((verdict, spent));
+                    }
+                    // The detector knows waiting is useless: the challenge page is the answer,
+                    // as a 403/429 is for the strategy's early exit.
+                    if exit {
+                        return Ok(WaitResult::Success);
                     }
                     spent
+                } else {
+                    Duration::ZERO
                 };
                 // A JSON document has nothing to render and no element to find: once its body has
                 // arrived the strategy, selectors included, is skipped.
-                let json_budget = Duration::from_millis(wait_timeout as u64).saturating_sub(spent);
+                let json_budget = budget.saturating_sub(spent);
                 if browser_hive_common::challenge::wait_for_json_body(
                     &probe,
                     json_budget,
@@ -2225,17 +2257,19 @@ impl WorkerService {
         // DO NOT close tab - keep it for session reuse!
 
         // Drain the captured main-document response (status + headers + final URL).
-        let final_document = main_response_holder
-            .lock()
-            .unwrap()
-            .latest
-            .take()
-            .unwrap_or_default();
+        let (final_document, flagged_by) = {
+            let mut docs = main_response_holder.lock().unwrap();
+            (
+                docs.latest.take().unwrap_or_default(),
+                docs.flagged_by.take(),
+            )
+        };
         self.record_challenge(
             &req.url,
             &final_document,
+            flagged_by,
             navigation_result.is_ok(),
-            challenge_waited.lock().ok().and_then(|w| *w),
+            challenge_waited.lock().ok().and_then(|w| w.clone()),
         );
         let MainDocument {
             status: observed_status,
@@ -2547,6 +2581,7 @@ impl WorkerServiceTrait for WorkerService {
             blocked_requests = tracing::field::Empty,
             challenge_timeout_ms = tracing::field::Empty,
             challenge = tracing::field::Empty,
+            challenge_detector = tracing::field::Empty,
             challenge_ms = tracing::field::Empty,
         );
         let wait = req.resolved_wait();

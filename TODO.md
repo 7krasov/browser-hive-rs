@@ -59,6 +59,35 @@ decision was to verify on headful production scopes after release, not beforehan
 - the challenge iframe's document is not taken for the main document (excluded by the observer's
   frame filter by construction — confirm no `passed` whose final URL is the challenge host).
 
+## Per-detector challenge reaction: downstream detector and production check
+
+**Status**: implemented in v0.47.0 (`resolve` / `on_unresolved` / `passed_unwaited` /
+`passed_late`, see CLAUDE.md, "Anti-bot challenges"; Pages dashboard table per outcome);
+downstream detector not added yet.
+
+**Why**: a vendor whose challenge page comes with a status other than 403/429 (seen 2026-12-03:
+405 + an interactive CAPTCHA no waiting can pass) burned the whole wait budget (~40 s) on a
+selector search and ended as 4042.
+
+**To do**:
+- Downstream: a detector for that vendor with `resolve` = `Failed` at once and
+  `on_unresolved` = `Exit`. Key it on a vendor header from that page's `response_headers` if there
+  is one — a header is a better key than the status. Give it its own name (`challenge_detector`).
+- After the rollout: that vendor's requests end in seconds with `challenge="failed"`,
+  `challenge_detector=<its name>`, and the origin's status, not 4042.
+- Watch the `passed_unwaited` and `passed_late` columns of the Pages dashboard's challenge table:
+  any vendor showing them must keep `Continue` (`passed_late` also says its sites need a longer
+  `challenge_timeout_ms`).
+
+**Out of scope**:
+- response fields `challenge_present`/`challenge_passed` (deferred; the client detects bans by
+  status + content per domain);
+- quarantine or session release on a detector's verdict (still 403/429 only, so an exited 405
+  does not quarantine the context);
+- page content as detector input (status + headers + url only);
+- any interactive solver. Caveats for one are in CLAUDE.md, plus: `cdp_call` must move to `common`
+  before a downstream solver can use it.
+
 ## Hard timeout shorter than `network_idle`'s budget when `wait_selector` is set
 
 **Status**: open, not scheduled (noticed 2026-09-30, pre-existing)

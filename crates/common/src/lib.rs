@@ -15,8 +15,8 @@ pub use browser_middleware::{
     DefaultTabInitMiddleware, TabInitMiddleware,
 };
 pub use challenge::{
-    ChallengeDetector, ChallengeOutcome, DocumentSnapshot, HeaderChallengeDetector, MainDocument,
-    MainDocumentProbe,
+    ChallengeContext, ChallengeDetector, ChallengeOutcome, ChallengeVerdict, DocumentSnapshot,
+    HeaderChallengeDetector, MainDocument, MainDocumentProbe, OnUnresolved,
 };
 pub use config::*;
 pub use logging::init_logging;

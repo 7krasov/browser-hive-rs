@@ -130,16 +130,16 @@ count by (request_host) (sum by (page_site, request_host) (increase(browser_hive
 
 ### Anti-bot challenge outcomes
 
-`browser_hive_worker_page_requests_total{scope, page_site, challenge}` — one increment per scrape request whose navigation got a page, **only in scopes with challenge detectors** (`ScopeConfig::challenge_detectors`; see CLAUDE.md, "Anti-bot challenges"). `challenge` is `none` (not a challenge), `passed`, `failed` (the window ran out) or `skipped` (a challenge on a request that asked for no window). `page_site` is the requested host, under the same `WORKER_THIRD_PARTY_METRICS_MAX_SERIES` cap as the third-party metrics — past it `page_site` becomes `other` but the outcome is kept. Its ceiling is `sites × 4`. Requests that end before a response is built (hard timeout, shutdown) are not counted.
+`browser_hive_worker_page_requests_total{scope, page_site, challenge}` — one increment per scrape request whose navigation got a page, **only in scopes with challenge detectors** (`ScopeConfig::challenge_detectors`; see CLAUDE.md, "Anti-bot challenges"). `challenge` is `none` (no document of the request was a challenge), `passed` (replaced within the window), `failed` (not passed: the window ran out, or the detector's `resolve` gave up, and the final document is still a challenge — or, with `on_unresolved = Exit`, the challenge page itself was returned), `passed_late` (the window ran out, the detector continued, and the final document is not a challenge — it passed while the wait strategy ran, slower than the window: raise `challenge_timeout_ms` for that site, and never switch its vendor to `Exit`), `skipped` (the final document is a challenge nobody waited on: no window) or `passed_unwaited` (an earlier document was a challenge, the final one is not, and no window was spent — the challenge passed by itself while the wait strategy ran; such a vendor's detector must not be switched to `Exit`). The detector that decided is on the span as `challenge_detector`, not on the metric. `page_site` is the requested host, under the same `WORKER_THIRD_PARTY_METRICS_MAX_SERIES` cap as the third-party metrics — past it `page_site` becomes `other` but the outcome is kept. Its ceiling is `sites × 6`. Requests that end before a response is built (hard timeout, shutdown) are not counted.
 
 ```promql
 # Share of requests challenged, per site
 sum by (page_site) (increase(browser_hive_worker_page_requests_total{scope="<scope>", challenge!="none"}[1d]))
   / sum by (page_site) (increase(browser_hive_worker_page_requests_total{scope="<scope>"}[1d]))
 
-# Challenge pass rate, per site
+# Challenge pass rate within the window, per site (of the challenges that were waited on)
 sum by (page_site) (increase(browser_hive_worker_page_requests_total{scope="<scope>", challenge="passed"}[1d]))
-  / sum by (page_site) (increase(browser_hive_worker_page_requests_total{scope="<scope>", challenge=~"passed|failed"}[1d]))
+  / sum by (page_site) (increase(browser_hive_worker_page_requests_total{scope="<scope>", challenge=~"passed|passed_late|failed"}[1d]))
 ```
 
 **Capacity model**: each worker runs `WORKER_MAX_CONTEXTS` CDP browser contexts (default: 3), one tab per context, and each context processes exactly one request at a time. So the concurrency unit is a **context**, not a worker pod:

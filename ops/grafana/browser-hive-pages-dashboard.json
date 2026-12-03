@@ -73,27 +73,45 @@
     },
     {
       "type": "table",
-      "title": "Failed challenges",
-      "description": "Challenges whose window ran out: the client got the challenge page itself (usually 403). Over the dashboard range, per scope and requested site. Counted only in scopes with challenge detectors. A row with page_site=\"other\" means a worker reached its cap on label combinations (WORKER_THIRD_PARTY_METRICS_MAX_SERIES). increase() misses the first increments of a series that appeared inside the range, so rare sites are undercounted.",
+      "title": "Challenge outcomes by site",
+      "description": "Every request of the dashboard range by its challenge outcome, per scope and requested site. Counted only in scopes with challenge detectors. Challenge share = everything but none over all requests. passed = replaced within the window; passed_late = the window ran out but the challenge passed while the wait strategy ran (raise challenge_timeout_ms; never switch that vendor's detector to Exit); passed_unwaited = passed by itself with no window (keep Continue); failed = the client got the challenge page (window ran out, or an Exit detector returned it); skipped = a challenge nobody waited on (no window). A row with page_site=\"other\" means a worker reached its cap on label combinations (WORKER_THIRD_PARTY_METRICS_MAX_SERIES). increase() misses the first increments of a series that appeared inside the range, so rare sites are undercounted.",
       "gridPos": {
         "h": 12,
-        "w": 8,
+        "w": 24,
         "x": 0,
         "y": 1
       },
       "datasource": "${datasource}",
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "short",
+          "decimals": 0
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Challenge share"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "showHeader": true,
         "cellHeight": "sm",
         "sortBy": [
           {
-            "displayName": "Requests",
+            "displayName": "Challenge share",
             "desc": true
           }
         ]
@@ -102,7 +120,55 @@
         {
           "refId": "A",
           "datasource": "${datasource}",
-          "expr": "sort_desc(sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge=\"failed\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])))",
+          "expr": "sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge=\"none\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])) or 0 * sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{scope=~\"$scope\", pod=~\"$pod\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "B",
+          "datasource": "${datasource}",
+          "expr": "sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge=\"passed\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])) or 0 * sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{scope=~\"$scope\", pod=~\"$pod\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "C",
+          "datasource": "${datasource}",
+          "expr": "sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge=\"passed_late\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])) or 0 * sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{scope=~\"$scope\", pod=~\"$pod\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "D",
+          "datasource": "${datasource}",
+          "expr": "sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge=\"passed_unwaited\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])) or 0 * sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{scope=~\"$scope\", pod=~\"$pod\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "E",
+          "datasource": "${datasource}",
+          "expr": "sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge=\"failed\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])) or 0 * sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{scope=~\"$scope\", pod=~\"$pod\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "F",
+          "datasource": "${datasource}",
+          "expr": "sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge=\"skipped\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])) or 0 * sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{scope=~\"$scope\", pod=~\"$pod\"}[$__range]))",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "refId": "G",
+          "datasource": "${datasource}",
+          "expr": "sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge!=\"none\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])) / sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{scope=~\"$scope\", pod=~\"$pod\"}[$__range])) or 0 * sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{scope=~\"$scope\", pod=~\"$pod\"}[$__range]))",
           "format": "table",
           "instant": true,
           "range": false
@@ -110,117 +176,92 @@
       ],
       "transformations": [
         {
+          "id": "merge",
+          "options": {}
+        },
+        {
           "id": "organize",
           "options": {
             "excludeByName": {
               "Time": true
             },
+            "indexByName": {
+              "scope": 0,
+              "page_site": 1,
+              "Value #G": 2,
+              "Value #A": 3,
+              "Value #B": 4,
+              "Value #C": 5,
+              "Value #D": 6,
+              "Value #E": 7,
+              "Value #F": 8
+            },
             "renameByName": {
-              "Value": "Requests"
+              "Value #A": "none",
+              "Value #B": "passed",
+              "Value #C": "passed_late",
+              "Value #D": "passed_unwaited",
+              "Value #E": "failed",
+              "Value #F": "skipped",
+              "Value #G": "Challenge share",
+              "page_site": "Site",
+              "scope": "Scope"
             }
           }
         }
       ]
     },
     {
-      "type": "table",
-      "title": "Skipped challenges",
-      "description": "Challenges on requests that asked for no window (challenge_timeout_ms unset or 0): returned as is, never waited on. Over the dashboard range, per scope and requested site. Counted only in scopes with challenge detectors. A row with page_site=\"other\" means a worker reached its cap on label combinations (WORKER_THIRD_PARTY_METRICS_MAX_SERIES). increase() misses the first increments of a series that appeared inside the range, so rare sites are undercounted.",
+      "type": "timeseries",
+      "title": "Challenge outcome shares",
+      "description": "Share of all requests per challenge outcome (none left out), stacked, so the top line is the overall challenge share. Across the selected scopes and pods. Meant for comparing before and after a release or a detector change.",
       "gridPos": {
-        "h": 12,
-        "w": 8,
-        "x": 8,
-        "y": 1
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 13
       },
       "datasource": "${datasource}",
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "percentunit",
+          "decimals": 1,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "fillOpacity": 30,
+            "showPoints": "never",
+            "lineWidth": 1,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
         },
         "overrides": []
       },
       "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "sortBy": [
-          {
-            "displayName": "Requests",
-            "desc": true
-          }
-        ]
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "max",
+            "mean",
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       },
       "targets": [
         {
           "refId": "A",
           "datasource": "${datasource}",
-          "expr": "sort_desc(sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge=\"skipped\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])))",
-          "format": "table",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true
-            },
-            "renameByName": {
-              "Value": "Requests"
-            }
-          }
-        }
-      ]
-    },
-    {
-      "type": "table",
-      "title": "Passed challenges",
-      "description": "Challenges that navigated on to a page not flagged as a challenge within the window. Over the dashboard range, per scope and requested site. Counted only in scopes with challenge detectors. A row with page_site=\"other\" means a worker reached its cap on label combinations (WORKER_THIRD_PARTY_METRICS_MAX_SERIES). increase() misses the first increments of a series that appeared inside the range, so rare sites are undercounted.",
-      "gridPos": {
-        "h": 12,
-        "w": 8,
-        "x": 16,
-        "y": 1
-      },
-      "datasource": "${datasource}",
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "options": {
-        "showHeader": true,
-        "cellHeight": "sm",
-        "sortBy": [
-          {
-            "displayName": "Requests",
-            "desc": true
-          }
-        ]
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": "${datasource}",
-          "expr": "sort_desc(sum by (scope, page_site) (increase(browser_hive_worker_page_requests_total{challenge=\"passed\", scope=~\"$scope\", pod=~\"$pod\"}[$__range])))",
-          "format": "table",
-          "instant": true,
-          "range": false
-        }
-      ],
-      "transformations": [
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true
-            },
-            "renameByName": {
-              "Value": "Requests"
-            }
-          }
+          "expr": "sum by (challenge) (rate(browser_hive_worker_page_requests_total{challenge!=\"none\", scope=~\"$scope\", pod=~\"$pod\"}[$__rate_interval])) / ignoring (challenge) group_left sum(rate(browser_hive_worker_page_requests_total{scope=~\"$scope\", pod=~\"$pod\"}[$__rate_interval]))",
+          "legendFormat": "{{challenge}}"
         }
       ]
     },
@@ -231,7 +272,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 13
+        "y": 23
       },
       "collapsed": false,
       "panels": []
@@ -244,7 +285,7 @@
         "h": 12,
         "w": 8,
         "x": 0,
-        "y": 14
+        "y": 24
       },
       "datasource": "${datasource}",
       "fieldConfig": {
@@ -295,7 +336,7 @@
         "h": 12,
         "w": 8,
         "x": 8,
-        "y": 14
+        "y": 24
       },
       "datasource": "${datasource}",
       "fieldConfig": {
@@ -346,7 +387,7 @@
         "h": 12,
         "w": 8,
         "x": 16,
-        "y": 14
+        "y": 24
       },
       "datasource": "${datasource}",
       "fieldConfig": {
@@ -397,7 +438,7 @@
         "h": 12,
         "w": 8,
         "x": 0,
-        "y": 26
+        "y": 36
       },
       "datasource": "${datasource}",
       "fieldConfig": {
@@ -448,7 +489,7 @@
         "h": 12,
         "w": 8,
         "x": 8,
-        "y": 26
+        "y": 36
       },
       "datasource": "${datasource}",
       "fieldConfig": {
@@ -499,7 +540,7 @@
         "h": 12,
         "w": 8,
         "x": 16,
-        "y": 26
+        "y": 36
       },
       "datasource": "${datasource}",
       "fieldConfig": {
@@ -550,7 +591,7 @@
         "h": 12,
         "w": 12,
         "x": 0,
-        "y": 38
+        "y": 48
       },
       "datasource": "${datasource}",
       "fieldConfig": {
@@ -603,7 +644,7 @@
         "h": 12,
         "w": 12,
         "x": 12,
-        "y": 38
+        "y": 48
       },
       "datasource": "${datasource}",
       "fieldConfig": {

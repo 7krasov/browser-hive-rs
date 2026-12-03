@@ -183,12 +183,17 @@ are the same as in Browser Resources (Scope, Pod).
 
 ### Reading it
 
-- **Challenges row** - three top tables per scope and requested site: **Failed** (the window ran
-  out, the client got the challenge page), **Skipped** (a challenge on a request with no
-  `challenge_timeout_ms`) and **Passed**. They come from
-  `browser_hive_worker_page_requests_total` and stay empty on scopes without challenge
-  detectors. Why a challenge failed is in the worker's `failed` log line (see CLAUDE.md,
-  "Anti-bot challenges").
+- **Challenges row** - one table with a row per scope and requested site, a column per
+  challenge outcome over the dashboard range (`none`, `passed`, `passed_late`,
+  `passed_unwaited`, `failed`, `skipped`) and the challenge share (everything but `none` over
+  all requests), sorted by that share. Below it, the outcome shares over time (`none` left out,
+  stacked, so the top line is the overall challenge share), for comparing before and after a
+  release or a detector change. Reading the columns: `failed` is a client that got the challenge
+  page; `passed_late` passed only after the window ran out (raise `challenge_timeout_ms`);
+  `passed_late` and `passed_unwaited` both mean that vendor's detector must keep `Continue`.
+  Both panels come from `browser_hive_worker_page_requests_total` and stay empty on scopes
+  without challenge detectors. Why a challenge failed is in the worker's `failed` log line (see
+  CLAUDE.md, "Anti-bot challenges").
 - **Third-party hosts row** - top 100 tables over the dashboard range, for choosing block list
   patterns: iframes, loads that went out, and loads the list blocked. Each comes by host (summed
   over sites) and by site and host. A host still high in the loads table is not matched by any
